@@ -1,55 +1,43 @@
 import logging
 import time
+from pathlib import Path
 
 from extract import extract_data
-from transform import transform_data
 from load import load_data
+from transform import transform_data
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+LOGS_DIR = PROJECT_ROOT / "logs"
+LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
 logging.basicConfig(
-    filename="logs/pipeline.log",
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
-    encoding="utf-8"
+    handlers=[
+        logging.FileHandler(LOGS_DIR / "pipeline.log", encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
 )
 
+logger = logging.getLogger(__name__)
 
-def main():
+
+def main() -> None:
 
     inicio = time.perf_counter()
 
-    logging.info("=" * 50)
-    logging.info("INICIANDO PIPELINE DE VENDAS")
-    logging.info("=" * 50)
-
     try:
+        logger.info("Iniciando pipeline de vendas.")
 
-        logging.info("Iniciando etapa de extração.")
         data = extract_data()
-        logging.info(f"Arquivo lido com sucesso. Registros encontrados: {len(data)}")
-        logging.info("Etapa de extração concluída com sucesso.")
-
-        logging.info("Iniciando etapa de transformação.")
         data = transform_data(data)
-        logging.info("Etapa de transformação concluída com sucesso.")
-
-        logging.info("Iniciando etapa de carregamento.")
         load_data(data)
-        logging.info("Etapa de carregamento concluída com sucesso.")
-
-        logging.info("=" * 50)
-        logging.info("PIPELINE FINALIZADO COM SUCESSO")
-        logging.info("=" * 50)
 
     except Exception:
-
-        logging.exception("Falha durante a execução do pipeline.")
+        logger.exception("Pipeline interrompido.")
         raise
 
-    finally:
-
-        fim = time.perf_counter()
-        logging.info(f"Tempo total de execução: {fim - inicio:.2f} segundos")
+    logger.info(f"Pipeline concluído em {time.perf_counter() - inicio:.2f}s.")
 
 
 if __name__ == "__main__":

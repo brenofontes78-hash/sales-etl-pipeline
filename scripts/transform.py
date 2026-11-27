@@ -1,266 +1,241 @@
 import logging
-import pandas as pd
+import re
+
 import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 MAPA_ESTADOS = {
-    'acre': 'AC', 'alagoas': 'AL', 'amapa': 'AP', 'amazonas': 'AM',
-    'bahia': 'BA', 'ceara': 'CE', 'distrito federal': 'DF', 'espirito santo': 'ES',
-    'goias': 'GO', 'maranhao': 'MA', 'mato grosso': 'MT', 'mato grosso do sul': 'MS',
-    'minas gerais': 'MG', 'para': 'PA', 'paraiba': 'PB', 'parana': 'PR',
-    'pernambuco': 'PE', 'piaui': 'PI', 'rio de janeiro': 'RJ', 'rio grande do norte': 'RN',
-    'rio grande do sul': 'RS', 'rondonia': 'RO', 'roraima': 'RR', 'santa catarina': 'SC',
-    'sao paulo': 'SP', 'sergipe': 'SE', 'tocantins': 'TO'
+    "acre": "AC",
+    "alagoas": "AL",
+    "amapa": "AP",
+    "amazonas": "AM",
+    "bahia": "BA",
+    "ceara": "CE",
+    "distrito federal": "DF",
+    "espirito santo": "ES",
+    "goias": "GO",
+    "maranhao": "MA",
+    "mato grosso": "MT",
+    "mato grosso do sul": "MS",
+    "minas gerais": "MG",
+    "para": "PA",
+    "paraiba": "PB",
+    "parana": "PR",
+    "pernambuco": "PE",
+    "piaui": "PI",
+    "rio de janeiro": "RJ",
+    "rio grande do norte": "RN",
+    "rio grande do sul": "RS",
+    "rondonia": "RO",
+    "roraima": "RR",
+    "santa catarina": "SC",
+    "sao paulo": "SP",
+    "sergipe": "SE",
+    "tocantins": "TO",
 }
 
+COLUNAS_TEXTO = ("nome_produto", "categoria_prod", "uf_cliente", "forma_pagamento")
 
-def corrigir_preco(val):
-    # Tira R$ e BRL e corrige os separadores
-    val = str(val).replace('R$', '').replace('BRL', '').strip().lower()
+VALORES_AUSENTES = {
+    "nd",
+    "nan",
+    "n/a",
+    "na",
+    "-",
+    "sem preco",
+    "sem preço",
+}
 
-    if val in ['nan', 'nd', 'n/a', 'sem preco', 'sem preco_']:
+FORMAS_CREDITO = ("cc", "ccred", "c. créd.", "c. cred.")
+
+
+def _normalizar_separadores(texto: str) -> str:
+    if "," in texto and "." in texto:
+        decimal = "," if texto.rfind(",") > texto.rfind(".") else "."
+        milhar = "." if decimal == "," else ","
+        return texto.replace(milhar, "").replace(decimal, ".")
+
+    if "," in texto:
+        return texto.replace(",", ".")
+
+    if texto.count(".") > 1:
+        return texto.replace(".", "")
+
+    inteiro, _, fracao = texto.rpartition(".")
+    if len(fracao) == 3 and inteiro.isdigit() and len(inteiro) <= 3:
+        return inteiro + fracao
+
+    return texto
+
+
+def corrigir_preco(valor) -> float:
+    if pd.isna(valor):
+        return np.nan
+
+    texto = str(valor).replace("R$", "").replace("BRL", "").replace("\xa0", " ")
+    texto = texto.replace(" ", "").strip()
+
+    if not texto or texto.lower() in VALORES_AUSENTES:
         return np.nan
 
     try:
-        if ',' in val and '.' in val:
-            val = val.replace('.', '').replace(',', '.')
-        elif ',' in val:
-            val = val.replace(',', '.')
-        elif '.' in val and len(val.split('.')[-1]) > 2:
-            val = str(round(float(val), 2))
-
-        return float(val)
-
-    except (ValueError, TypeError):
+        return float(_normalizar_separadores(texto))
+    except ValueError:
         return np.nan
 
 
-def padronizar_texto_base(df):
-    # Deixa os textos em minúsculo e remove caracteres estranhos
-    for col in ['nome_produto', 'categoria_prod', 'uf_cliente', 'forma_pagamento']:
-        df[col] = df[col].astype(str).str.strip().str.lower()
-        df[col] = df[col].str.replace(r'[@_!#\$]', '', regex=True)
-        df[col] = df[col].replace(
-            ['nd', 'nan', 'n/a', 'nao categorizado'],
-            np.nan
-        )
+def _converter_quantidade(valor) -> float:
+    if pd.isna(valor):
+        return np.nan
+
+    texto = str(valor).strip().lower().replace(" ", "")
+    encontrado = re.match(r"^-?\d+(?:[.,]\d+)?", texto)
+
+    if not encontrado:
+        return np.nan
+
+    numero = float(encontrado.group().replace(",", "."))
+
+    return int(numero) if numero.is_integer() else np.nan
+
+
+def padronizar_texto_base(df: pd.DataFrame) -> pd.DataFrame:
+    for coluna in COLUNAS_TEXTO:
+        serie = df[coluna].astype("string").str.strip().str.lower()
+        serie = serie.str.replace(r"[@_!#$]", "", regex=True)
+        df[coluna] = serie.mask(serie.isin(VALORES_AUSENTES))
 
     return df
 
 
-def limpar_cadastros(df):
-    # Arruma os IDs de transação e cliente
-    df['id_transacao'] = df['id_transacao'].astype(str).str.strip()
+def limpar_cadastros(df: pd.DataFrame) -> pd.DataFrame:
+    def prefixar(valor):
+        if pd.isna(valor):
+            return pd.NA
+        return valor if valor.startswith("TRN-") else f"TRN-{valor}"
 
-    df['id_transacao'] = df['id_transacao'].apply(
-        lambda x: f"TRN-{x}"
-        if (x != 'nan' and not x.startswith("TRN-"))
-        else x
-    )
+    df["id_transacao"] = df["id_transacao"].astype("string").str.strip().map(prefixar)
 
-    df['id_transacao'] = df['id_transacao'].replace('nan', np.nan)
-
-    df['id_cliente'] = (
-        df['id_cliente']
-        .astype(str)
-        .str.strip()
-        .str.replace("ID-", "", regex=False)
-    )
-
-    df['id_cliente'] = df['id_cliente'].replace('nan', np.nan)
-
-    return df
-
-
-def limpar_datas(df):
-    # Converte as datas e remove as que não são válidas
-    df['data_da_venda'] = pd.to_datetime(
-        df['data_da_venda'],
-        errors='coerce',
-        format='mixed'
-    )
-
-    df = df.dropna(subset=['data_da_venda'])
-
-    return df
-
-
-def padronizar_produtos(df):
-    # Corrige nomes escritos de formas diferentes
-    df.loc[
-        df['nome_produto'].str.contains('mous', na=False),
-        'nome_produto'
-    ] = 'mouse sem fio'
-
-    df.loc[
-        df['nome_produto'].str.contains('phon|smar', na=False),
-        'nome_produto'
-    ] = 'smartphone y'
-
-    df.loc[
-        df['nome_produto'].str.contains('fon|ouvid', na=False),
-        'nome_produto'
-    ] = 'fone de ouvido'
-
-    df.loc[
-        df['nome_produto'].str.contains('tecl|m3c', na=False),
-        'nome_produto'
-    ] = 'teclado mecanico'
-
-    df.loc[
-        df['nome_produto'].str.contains('not|book', na=False),
-        'nome_produto'
-    ] = 'notebook x'
-
-    df.loc[
-        df['nome_produto'].str.contains('moni|tora', na=False),
-        'nome_produto'
-    ] = 'monitor 24'
-
-    df.loc[
-        df['nome_produto'].str.contains('tab', na=False),
-        'nome_produto'
-    ] = 'tablet z'
-
-    df['nome_produto'] = df['nome_produto'].fillna('sem nome')
-
-    df['nome_produto'] = df['nome_produto'].replace(
-        'tbl3t z',
-        'tablet z'
-    )
-
-    # Preenche categorias que estão faltando
-    mapa_categorias = (
-        df.dropna(subset=['categoria_prod'])
-        .set_index('nome_produto')['categoria_prod']
-        .to_dict()
-    )
-
-    df['categoria_prod'] = df['categoria_prod'].fillna(
-        df['nome_produto'].map(mapa_categorias)
-    )
-
-    df['categoria_prod'] = df['categoria_prod'].fillna(
-        'nao categorizado'
+    df["id_cliente"] = (
+        df["id_cliente"].astype("string").str.strip().str.replace("ID-", "", regex=False)
     )
 
     return df
 
 
-def tratar_valores(df):
-    # Corrige quantidade e preço
-    df['qtd_vendida'] = (
-        df['qtd_vendida']
-        .astype(str)
-        .str.extract(r'(\d+)')
+def limpar_datas(df: pd.DataFrame) -> pd.DataFrame:
+    df["data_da_venda"] = pd.to_datetime(
+        df["data_da_venda"], errors="coerce", format="mixed", dayfirst=True
     )
 
-    df['qtd_vendida'] = (
-        pd.to_numeric(
-            df['qtd_vendida'],
-            errors='coerce'
-        )
-        .fillna(0)
-        .astype(int)
+    invalidas = int(df["data_da_venda"].isna().sum())
+    if invalidas:
+        logger.warning(f"{invalidas} linha(s) com data inválida descartada(s).")
+
+    return df.dropna(subset=["data_da_venda"])
+
+
+def padronizar_produtos(df: pd.DataFrame) -> pd.DataFrame:
+    df["nome_produto"] = df["nome_produto"].replace("tbl3t z", "tablet z")
+
+    regras = (
+        (r"mous", "mouse sem fio"),
+        (r"phon|smar", "smartphone y"),
+        (r"fon|ouvid", "fone de ouvido"),
+        (r"tecl|m3c", "teclado mecanico"),
+        (r"not|book", "notebook x"),
+        (r"moni|tora", "monitor 24"),
+        (r"tab", "tablet z"),
     )
 
-    # Remove vendas sem quantidade válida
-    df = df[df['qtd_vendida'] > 0]
+    for padrao, nome in regras:
+        filtro = df["nome_produto"].str.contains(padrao, na=False, regex=True)
+        df.loc[filtro, "nome_produto"] = nome
 
-    df['preco_unitario'] = df['preco_unitario'].apply(corrigir_preco)
+    df["nome_produto"] = df["nome_produto"].fillna("sem nome")
 
-    # Usa a mediana do produto quando o preço estiver vazio
-    medianas = (
-        df.groupby('nome_produto')['preco_unitario']
-        .transform('median')
+    referencia = (
+        df.dropna(subset=["categoria_prod"])
+        .drop_duplicates(subset=["nome_produto"])
+        .set_index("nome_produto")["categoria_prod"]
     )
 
-    df['preco_unitario'] = df['preco_unitario'].fillna(medianas)
-
-    # Remove preços inválidos
-    df = df[df['preco_unitario'] > 0]
-
-    # Calcula o faturamento de cada venda
-    df['faturamento_total'] = (
-        df['qtd_vendida'] * df['preco_unitario']
-    )
+    df["categoria_prod"] = df["categoria_prod"].fillna(df["nome_produto"].map(referencia))
+    df["categoria_prod"] = df["categoria_prod"].fillna("nao categorizado")
 
     return df
 
 
-def limpar_localidade_e_pagamentos(df):
-    # Padroniza estados e formas de pagamento
-    df['uf_cliente'] = (
-        df['uf_cliente']
-        .str.replace('-', '', regex=False)
-        .str.strip()
-    )
+def tratar_valores(df: pd.DataFrame) -> pd.DataFrame:
+    df["qtd_vendida"] = df["qtd_vendida"].map(_converter_quantidade)
 
-    df['uf_cliente'] = df['uf_cliente'].apply(
-        lambda x: MAPA_ESTADOS.get(x, x).upper()
-        if pd.notna(x)
-        else x
-    )
+    negativas = int((df["qtd_vendida"] < 0).sum())
+    if negativas:
+        logger.warning(f"{negativas} linha(s) com quantidade negativa descartada(s).")
 
-    df['forma_pagamento'] = df['forma_pagamento'].replace(
-        ['cc', 'ccred', 'c. créd.'],
-        'cartao de credito'
-    )
+    invalidas = int(df["qtd_vendida"].isna().sum())
+    if invalidas:
+        logger.warning(f"{invalidas} linha(s) com quantidade inválida descartada(s).")
 
-    df['forma_pagamento'] = df['forma_pagamento'].fillna(
-        'nao informado'
-    )
+    df = df[df["qtd_vendida"] > 0].copy()
+    df["qtd_vendida"] = df["qtd_vendida"].astype(int)
+
+    df["preco_unitario"] = df["preco_unitario"].map(corrigir_preco)
+
+    mediana_produto = df.groupby("nome_produto")["preco_unitario"].transform("median")
+    df["preco_unitario"] = df["preco_unitario"].fillna(mediana_produto)
+
+    sem_preco = int(df["preco_unitario"].isna().sum())
+    if sem_preco:
+        logger.warning(f"{sem_preco} linha(s) sem preço descartada(s).")
+
+    df = df[df["preco_unitario"] > 0].copy()
+
+    df["faturamento_total"] = (df["qtd_vendida"] * df["preco_unitario"]).round(2)
 
     return df
 
 
-def transform_data(data):
-    # Começa com uma cópia dos dados originais
-    linhas_brutas = len(data)
+def limpar_localidade_e_pagamentos(df: pd.DataFrame) -> pd.DataFrame:
+    df["uf_cliente"] = df["uf_cliente"].str.replace("-", "", regex=False).str.strip()
+    df["uf_cliente"] = df["uf_cliente"].map(
+        lambda valor: MAPA_ESTADOS.get(valor, valor).upper() if pd.notna(valor) else valor
+    )
+
+    df["forma_pagamento"] = df["forma_pagamento"].replace(
+        list(FORMAS_CREDITO), "cartao de credito"
+    )
+    df["forma_pagamento"] = df["forma_pagamento"].fillna("nao informado")
+
+    return df
+
+
+def transform_data(data: pd.DataFrame) -> pd.DataFrame:
+    if data.empty:
+        raise ValueError("DataFrame vazio: nada para transformar.")
+
+    linhas_iniciais = len(data)
 
     df = data.copy()
-
-    # Remove linhas duplicadas
     df = df.drop_duplicates()
-    linhas_sem_duplicatas = len(df)
+    duplicatas = linhas_iniciais - len(df)
+    if duplicatas:
+        logger.info(f"{duplicatas} duplicata(s) exata(s) removida(s).")
 
-    # Limpa os textos
     df = padronizar_texto_base(df)
-    logging.info("Padronização de textos concluída.")
-
-    # Arruma os IDs
     df = limpar_cadastros(df)
-    logging.info("Padronização dos cadastros concluída.")
-
-    # Corrige as datas
     df = limpar_datas(df)
-    logging.info("Tratamento das datas concluído.")
-
-    # Corrige os nomes dos produtos e categorias
     df = padronizar_produtos(df)
-    logging.info("Padronização de produtos e categorias concluída.")
-
-    # Corrige quantidades e preços
     df = tratar_valores(df)
-    logging.info("Tratamento dos valores concluído.")
-
-    # Arruma estados e formas de pagamento
     df = limpar_localidade_e_pagamentos(df)
-    logging.info("Padronização de estados e formas de pagamento concluída.")
 
-    linhas_finais = len(df)
+    df = df.reset_index(drop=True)
 
-    # Mostra no log o que aconteceu com os dados
-    logging.info(f"Linhas brutas: {linhas_brutas}")
-    logging.info(
-        f"Duplicatas removidas: "
-        f"{linhas_brutas - linhas_sem_duplicatas}"
-    )
-    logging.info(
-        f"Linhas removidas por dados inválidos: "
-        f"{linhas_sem_duplicatas - linhas_finais}"
-    )
-    logging.info(
-        f"Registros finais após transformação: {linhas_finais}"
+    logger.info(
+        f"Transformação concluída: {linhas_iniciais} linhas de entrada, "
+        f"{len(df)} linhas válidas."
     )
 
     return df

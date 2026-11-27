@@ -1,21 +1,101 @@
 > Sales ETL Pipeline
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
 ➞ Sobre
 
-Este projeto simula um cenário onde uma empresa recebe dados de vendas desorganizados em arquivos CSV e precisa prepará-los para análise.
+Pipeline ETL em Python que recebe um CSV de vendas desorganizado, aplica limpeza e padronização com Pandas e carrega o resultado no PostgreSQL.
 
-O pipeline automatiza esse processo, evitando a necessidade de corrigir os dados manualmente.
+A origem tem 51.200 linhas com duplicatas, datas em três formatos, preços com separadores inconsistentes, quantidades negativas e nomes de produto fora do padrão. Após o tratamento, 42.855 linhas válidas são gravadas na tabela `dados_vendas`, prontas para consultas SQL e para o dashboard no Power BI.
 
-> 𝗘𝘅𝘁𝗿𝗮𝗰𝘁 → 𝗧𝗿𝗮𝗻𝘀𝗳𝗼𝗿𝗺 → 𝗟𝗼𝗮𝗱
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Os dados são extraídos do CSV, passam por limpeza e padronização utilizando Python e Pandas e depois são carregados no PostgreSQL.
+➞ Fluxo
 
-Durante esse processo são tratados problemas como dados nulos, duplicidades, preços em formatos diferentes, nomes inconsistentes, datas inválidas e outros dados fora do padrão.
+1. **Extract** — leitura de `data/raw/vendas_sujas.csv`.
+2. **Transform** — deduplicação, padronização de texto, conversão de tipos, cálculo do faturamento.
+3. **Load** — gravação transacional com SQLAlchemy; a tabela é substituída a cada execução.
 
-Após o tratamento, os dados ficam prontos para consultas SQL e análise através de um dashboard no Power BI.
+Cada etapa fica em um módulo próprio dentro de `scripts/`. Os logs são gravados em `logs/pipeline.log` e no terminal. Uma falha é registrada com traceback e interrompe o processo com código de saída diferente de zero.
 
-O objetivo é demonstrar, na prática, como um processo ETL pode transformar dados brutos e inconsistentes em dados prontos para análise.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+➞ Estrutura do repositório
+
+```
+sales-etl-pipeline/
+├── data/
+│   └── raw/
+│       └── vendas_sujas.csv
+├── dashboard/
+│   ├── dashboard_preview.png
+│   └── vendas_projeto.pbix
+├── scripts/
+│   ├── extract.py
+│   ├── transform.py
+│   ├── load.py
+│   └── main.py
+├── sql/
+│   └── queries.sql
+├── tests/
+│   ├── conftest.py
+│   ├── test_transform.py
+│   ├── test_load.py
+│   └── test_main.py
+├── .env.example
+├── .gitignore
+├── pytest.ini
+├── requirements.txt
+├── requirements-dev.txt
+└── run.bat
+```
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+➞ Modelo de dados
+
+Tabela `dados_vendas` no PostgreSQL:
+
+| Coluna | Tipo | Descrição |
+|---|---|---|
+| `id_transacao` | `TEXT` | Identificador da venda, com prefixo `TRN-` |
+| `data_da_venda` | `TIMESTAMP` | Data da venda |
+| `nome_produto` | `TEXT` | Produto padronizado |
+| `categoria_prod` | `TEXT` | Categoria do produto |
+| `qtd_vendida` | `INTEGER` | Unidades vendidas |
+| `preco_unitario` | `DOUBLE PRECISION` | Preço unitário em reais |
+| `uf_cliente` | `TEXT` | Sigla do estado do cliente |
+| `id_cliente` | `TEXT` | Identificador do cliente |
+| `forma_pagamento` | `TEXT` | Forma de pagamento padronizada |
+| `faturamento_total` | `DOUBLE PRECISION` | `qtd_vendida × preco_unitario` |
+
+As consultas de análise estão em [`sql/queries.sql`](sql/queries.sql).
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+➞ Regras de tratamento
+
+- **Datas:** conversão com `dayfirst=True`, que trata `05/06/2026` como 5 de junho. Datas impossíveis, como `31/02/2026`, são descartadas e registradas no log.
+- **Preço:** os separadores são resolvidos por regra determinística. `R$ 1.234,56`, `1,234.56`, `R$ 1.234`, `126,90` e `115.94` resultam no valor correto. Símbolos de moeda e espaços são removidos. Preços ausentes são preenchidos pela mediana do produto.
+- **Quantidade:** o sinal é preservado na leitura. Quantidades negativas, fracionárias ou não numéricas são descartadas com log. Sufixos como `9 pcs` são convertidos para `9`.
+- **Produto:** texto em caixa baixa, sem caracteres especiais, com variantes unificadas (`mous` → `mouse sem fio`, `not`/`book` → `notebook x`, entre outras). Categoria ausente é herdada de outra linha do mesmo produto.
+- **UF:** nome do estado convertido para sigla (`são paulo` → `SP`).
+- **Pagamento:** variações de cartão unificadas em `cartao de credito`; valores ausentes viram `nao informado`.
+- **Faturamento:** calculado como `qtd_vendida × preco_unitario`, arredondado em duas casas decimais.
+
+Resultado da última execução validada:
+
+| Métrica | Valor |
+|---|---:|
+| Linhas de entrada | 51.200 |
+| Duplicatas exatas removidas | 1.200 |
+| Datas inválidas descartadas | 2.498 |
+| Quantidades negativas descartadas | 2.267 |
+| Quantidades inválidas descartadas | 2.380 |
+| Linhas válidas carregadas | 42.855 |
+| Faixa de quantidade | 1 a 15 |
+| Faixa de preço | R$ 108,01 a R$ 3.849,85 |
+| Faturamento total | R$ 401.366.899,14 |
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -29,32 +109,65 @@ O objetivo é demonstrar, na prática, como um processo ETL pode transformar dad
 - SQL
 - Power BI
 - python-dotenv
-- Git
-- GitHub
+- pytest
+- Git e GitHub
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+➞ Como executar
+
+Pré-requisitos: Python 3.12 ou superior e um banco PostgreSQL acessível.
+
+Instale as dependências:
+
+```
+pip install -r requirements.txt
+```
+
+Copie `.env.example` para `.env` e preencha as variáveis de conexão:
+
+```
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=nome_do_banco
+DB_USER=usuario
+DB_PASSWORD=sua_senha
+```
+
+Execute o pipeline:
+
+```
+python scripts/main.py
+```
+
+No Windows, `run.bat` executa o mesmo comando a partir da pasta do projeto.
+
+A carga usa `if_exists="replace"` dentro de uma transação: cada execução deixa a tabela com exatamente as linhas daquela carga, sem acumular dados de execuções anteriores.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+➞ Testes
+
+```
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+A suíte cobre as regras de preço, quantidade, data, deduplicação, padronização de produto, UF e pagamento, o cálculo do faturamento, a carga transacional em banco, a validação das variáveis de ambiente e a propagação de falhas no `main`.
+
+```
+27 passed
+```
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ➞ Dashboard
 
-Dashboard desenvolvido no Power BI para análise dos dados de vendas.
+Dashboard no Power BI construído sobre a tabela `dados_vendas`.
 
 ![Dashboard de vendas](dashboard/dashboard_preview.png)
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-➞ Como Executar
-
-Instale as dependências:
-
-pip install -r requirements.txt
-
-Renomeie o `.env.example` para `.env` e preencha as informações de conexão com o PostgreSQL.
-
-Execute o pipeline:
-
-python scripts/main.py
-
-Também é possível executar pelo `run.bat`.
+O painel apresenta faturamento, unidades vendidas, ticket médio, evolução no tempo, ranking de produtos, desempenho por estado e formas de pagamento.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
